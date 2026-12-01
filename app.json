@@ -2,7 +2,7 @@
   "expo": {
     "name": "Koma",
     "slug": "koma",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -20,7 +20,8 @@
       "package": "com.panel.manga",
       "blockedPermissions": [
         "android.permission.SYSTEM_ALERT_WINDOW"
-      ]
+      ],
+      "versionCode": 2
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -59,7 +60,8 @@
             "backgroundColor": "#151413"
           }
         }
-      ]
+      ],
+      "./plugins/with-release-signing"
     ],
     "scheme": "koma",
     "experiments": {
