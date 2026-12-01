@@ -1,7 +1,12 @@
 import { drawAsImage, FilterMode, Group, ImageFormat, MipmapMode, Skia, type SkImage } from '@shopify/react-native-skia';
-import { File } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
+
+import { utf8 } from '@/archive/bytes';
+import { writePdf } from '@/archive/pdf';
+import { ZipWriter } from '@/archive/zip';
+import { getSettings } from '@/settings';
 
 import type { PageFonts } from './fonts';
 import { PageDrawing } from './PageDrawing';
@@ -65,4 +70,61 @@ export async function saveToPhotos(uris: string[]) {
 
 export async function sharePng(uri: string, dialogTitle = 'Share page') {
   await Sharing.shareAsync(uri, { mimeType: 'image/png', UTI: 'public.png', dialogTitle });
+}
+
+// ---- files for other apps -----------------------------------------------------
+
+// a file name from the chapter, kept to letters other systems accept
+export function chapterFileName(page: Page, ext: string) {
+  const title = page.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  return `Chapter ${page.chapter}${title ? ` - ${title}` : ''}.${ext}`;
+}
+
+// shared files go to the cache, which the system may clear: they are copies
+export function outFile(name: string) {
+  const dir = new Directory(Paths.cache, 'out');
+  if (!dir.exists) dir.create();
+  return new File(dir, name);
+}
+
+const xml = (s: string) => s.replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// A comic book archive: the page PNGs in order plus ComicInfo.xml, which
+// manga readers use for the title, number and reading direction.
+export async function renderCbz(page: Page, pageUris: string[]) {
+  const file = outFile(chapterFileName(page, 'cbz'));
+  const zip = new ZipWriter(file);
+  const info =
+    '<?xml version="1.0" encoding="utf-8"?>\n<ComicInfo>\n' +
+    `  <Title>${xml(page.title)}</Title>\n  <Number>${page.chapter}</Number>\n` +
+    `  <PageCount>${pageUris.length}</PageCount>\n` +
+    `  <Manga>${getSettings().readRtl ? 'YesAndRightToLeft' : 'Yes'}</Manga>\n` +
+    '  <BlackAndWhite>Yes</BlackAndWhite>\n</ComicInfo>\n';
+  try {
+    await zip.add('ComicInfo.xml', utf8(info));
+    for (let i = 0; i < pageUris.length; i++) {
+      await zip.add(`${String(i + 1).padStart(3, '0')}.png`, await new File(pageUris[i]).bytes());
+    }
+  } finally {
+    await zip.close();
+  }
+  return file.uri;
+}
+
+// The pages as a PDF, one JPEG a page: PNG pages of fine halftone make a
+// very large PDF, and at this size JPEG keeps the dots crisp.
+export async function renderPdf(page: Page, pageUris: string[]) {
+  const pages = [];
+  for (const uri of pageUris) {
+    const img = Skia.Image.MakeImageFromEncoded(await Skia.Data.fromURI(uri));
+    if (!img) throw new Error('Could not read a page');
+    pages.push({ jpeg: img.encodeToBytes(ImageFormat.JPEG, 92), width: img.width(), height: img.height() });
+  }
+  const file = outFile(chapterFileName(page, 'pdf'));
+  await writePdf(file, pages, `Chapter ${page.chapter}: ${page.title}`);
+  return file.uri;
+}
+
+export async function shareFile(uri: string, mimeType: string, dialogTitle: string) {
+  await Sharing.shareAsync(uri, { mimeType, dialogTitle });
 }

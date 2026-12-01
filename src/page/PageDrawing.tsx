@@ -1,4 +1,5 @@
 import {
+  BlurMask,
   Circle,
   DashPathEffect,
   Group,
@@ -10,12 +11,13 @@ import {
   Skia,
   Text,
   type SkImage,
+  type SkPath,
 } from '@shopify/react-native-skia';
 
 import { pageColor } from './colors';
 import type { PageFonts } from './fonts';
 import { markPaths } from './marks';
-import { BORDERS, frameOf, MARGIN, sheetRects, type Rect as R, TITLE_Y } from './layouts';
+import { BORDERS, boundsOf, frameOf, isBox, MARGIN, sheetShapes, type Pt, type Rect as R, TITLE_Y } from './layouts';
 import { itemSize, layoutItem } from './textLayout';
 import { PAGE_H, PAGE_W, type Page, type Panel, type TextItem } from './types';
 
@@ -36,7 +38,7 @@ export function PageDrawing({ page, sheet: index, images, fonts }: Props) {
   const sheet = page.sheets[index];
   if (!sheet) return null;
   const frame = frameOf(sheet);
-  const rects = sheetRects(sheet, index);
+  const shapes = sheetShapes(sheet, index);
   // on black paper the frame and lettering outside the panels turn white
   const paper = frame.dark ? INK : PAPER;
   const line = frame.dark ? PAPER : INK;
@@ -45,8 +47,8 @@ export function PageDrawing({ page, sheet: index, images, fonts }: Props) {
     <Group>
       <Rect x={0} y={0} width={PAGE_W} height={PAGE_H} color={paper} />
       {index === 0 && <Title page={page} fonts={fonts} color={line} />}
-      {rects.map((r, i) => (
-        <PanelBox key={i} rect={r} panel={sheet.panels[i]} image={images[i] ?? null} border={BORDERS[frame.border]} color={line} paper={paper} />
+      {shapes.map((shape, i) => (
+        <PanelBox key={i} shape={shape} panel={sheet.panels[i]} image={images[i] ?? null} border={BORDERS[frame.border]} color={line} paper={paper} />
       ))}
       {sheet.items.map((item) => (
         <Item key={item.id} item={item} fonts={fonts} />
@@ -114,10 +116,16 @@ function Title({ page, fonts, color }: { page: Page; fonts: PageFonts; color: st
   );
 }
 
-type PanelProps = { rect: R; panel: Panel | undefined; image: SkImage | null; border: number; color: string; paper: string };
+type PanelProps = { shape: Pt[]; panel: Panel | undefined; image: SkImage | null; border: number; color: string; paper: string };
 
-function PanelBox({ rect, panel, image, border, color, paper }: PanelProps) {
-  const clip = Skia.XYWHRect(rect.x, rect.y, rect.w, rect.h);
+export const shapePath = (shape: Pt[]) => Skia.Path.Polygon(shape, true);
+
+function PanelBox({ shape, panel, image, border, color, paper }: PanelProps) {
+  const rect = boundsOf(shape);
+  const box = isBox(shape);
+  // a slanted panel is clipped to its polygon; the photo fills its bounds
+  const path = box ? null : shapePath(shape);
+  const clip = path ?? Skia.XYWHRect(rect.x, rect.y, rect.w, rect.h);
   let img = null;
   if (image && panel) {
     // crop-to-fill around the panel's focus point
@@ -135,18 +143,29 @@ function PanelBox({ rect, panel, image, border, color, paper }: PanelProps) {
       <Group clip={clip}>
         <Rect x={rect.x} y={rect.y} width={rect.w} height={rect.h} color="#E9E6DE" />
         {img}
-        {panel?.fade && <Fade rect={rect} paper={paper} />}
+        {panel?.fade && (path ? <SoftEdge path={path} rect={rect} paper={paper} /> : <Fade rect={rect} paper={paper} />)}
       </Group>
-      {border > 0 && !panel?.fade && (
-        <Rect x={rect.x} y={rect.y} width={rect.w} height={rect.h} color={color} style="stroke" strokeWidth={border} />
-      )}
+      {border > 0 && !panel?.fade &&
+        (path ? (
+          <Path path={path} color={color} style="stroke" strokeWidth={border} strokeJoin="miter" />
+        ) : (
+          <Rect x={rect.x} y={rect.y} width={rect.w} height={rect.h} color={color} style="stroke" strokeWidth={border} />
+        ))}
     </Group>
   );
 }
 
-type LinesProps = { item: TextItem; fonts: PageFonts; cx: number; top: number; color?: string; halo?: boolean };
+// The faded look on a slanted panel: a blurred stroke of paper along every
+// edge, clipped to the panel, so the photo dissolves inwards from each side.
+function SoftEdge({ path, rect, paper }: { path: SkPath; rect: R; paper: string }) {
+  const d = Math.min(rect.w, rect.h) * 0.18;
+  return (
+    <Path path={path} color={paper} style="stroke" strokeWidth={d * 1.2}>
+      <BlurMask blur={d * 0.45} style="normal" />
+    </Path>
+  );
+}
 
-// halo: a white outline under the type, for lettering straight on the art
 // Four gradients from the paper colour to clear, one per edge, so the photo
 // dissolves into the page like a memory.
 function Fade({ rect: r, paper }: { rect: R; paper: string }) {
@@ -165,6 +184,9 @@ function Fade({ rect: r, paper }: { rect: R; paper: string }) {
   ));
 }
 
+type LinesProps = { item: TextItem; fonts: PageFonts; cx: number; top: number; color?: string; halo?: boolean };
+
+// halo: a white outline under the type, for lettering straight on the art
 function Lines({ item, fonts, cx, top, color = INK, halo }: LinesProps) {
   const L = layoutItem(item, fonts);
   const ascent = L.font.getSize() * 0.8;

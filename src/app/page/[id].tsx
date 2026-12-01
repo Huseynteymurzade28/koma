@@ -1,4 +1,4 @@
-import { Canvas, Group, type SkImage } from '@shopify/react-native-skia';
+import { Canvas, Group, Path, type SkImage } from '@shopify/react-native-skia';
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,11 +18,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { prepare, renderInk, type Prepared } from '@/manga/process';
 import { type InkParams } from '@/manga/tones';
-import { renderPagePng, renderStripPng, saveToPhotos, sharePng } from '@/page/export';
+import { renderCbz, renderPagePng, renderPdf, renderStripPng, saveToPhotos, shareFile, sharePng } from '@/page/export';
 import { pageColor } from '@/page/colors';
 import { usePageFonts } from '@/page/fonts';
-import { frameOf, layoutsFor, MAX_PANELS, MAX_SHEETS, sheetRects, TITLE_H, MARGIN } from '@/page/layouts';
-import { PageDrawing } from '@/page/PageDrawing';
+import { boundsOf, frameOf, hitRects, pointInPoly, layoutsFor, MAX_PANELS, MAX_SHEETS, sheetShapes, TITLE_H, MARGIN } from '@/page/layouts';
+import { PageDrawing, shapePath } from '@/page/PageDrawing';
 import { pickPhotos } from '@/page/photos';
 import { copyPhoto, loadPage, makeSheet, newPanel, photoFile, prunePhotos, savePage, uid } from '@/page/store';
 import {
@@ -40,6 +40,7 @@ import {
 import { font, space, themed, usePalette } from '@/theme';
 import { Button, Field, Row, Segmented } from '@/ui/kit';
 import { MOODS, randomLine, randomTitle } from '@/words/bank';
+import { scriptSheet } from '@/words/script';
 import { ItemHit, PanelHit, SELECT } from '@/editor/touch';
 import { AddKinds, AddMarks, Done, ItemTools, PanelTools, SheetTools } from '@/editor/tools';
 
@@ -226,7 +227,9 @@ export default function Editor() {
   const scale = stage.w ? Math.min(stage.w / PAGE_W, stage.h / PAGE_H) : 0;
   const pageW = PAGE_W * scale;
   const pageH = PAGE_H * scale;
-  const rects = sheet ? sheetRects(sheet, at) : [];
+  const shapes = sheet ? sheetShapes(sheet, at) : [];
+  const rects = shapes.map(boundsOf);
+  const hits = hitRects(shapes);
 
   if (!page || !sheet || !fonts) {
     return (
@@ -294,9 +297,9 @@ export default function Editor() {
 
   // text whose centre lies inside panel i; marks are left out
   const inPanel = (i: number) => {
-    const r = rects[i];
-    if (!r) return [];
-    return sheet.items.filter((it) => it.kind !== 'mark' && it.x >= r.x && it.x <= r.x + r.w && it.y >= r.y && it.y <= r.y + r.h);
+    const shape = shapes[i];
+    if (!shape) return [];
+    return sheet.items.filter((it) => it.kind !== 'mark' && pointInPoly(it, shape));
   };
 
   const shufflePanel = (i: number) => {
@@ -387,6 +390,17 @@ export default function Editor() {
     tap();
   };
 
+  // Letters the page on screen afresh from a scripted scene; marks stay.
+  const writePage = () => {
+    updateSheet((sh) => {
+      const used = new Set(pageRef.current?.sheets.flatMap((x) => x.items.map((it) => it.text)) ?? []);
+      const marks = sh.items.filter((it) => it.kind === 'mark');
+      return { ...sh, items: [...scriptSheet(shapes, page.mood, used, uid), ...marks] };
+    });
+    setSel(null);
+    tap();
+  };
+
   const cycleLayout = () => {
     const ls = layoutsFor(sheet.panels.length);
     const i = ls.findIndex((l) => l.id === sheet.layout);
@@ -404,13 +418,20 @@ export default function Editor() {
     }
   };
 
-  const addPanel = async () => {
-    const photo = await pickOne();
-    if (!photo) return;
+  // fills the page up to its panel limit, from the camera or the library
+  const addPanels = async () => {
+    const photos: string[] = [];
+    try {
+      for (const uri of await pickPhotos(MAX_PANELS - sheet.panels.length)) photos.push(await copyPhoto(page.id, uri));
+    } catch (e) {
+      Alert.alert('Could not add the photos', String((e as Error)?.message ?? e));
+    }
+    if (photos.length === 0) return;
     updateSheet((sh) => {
-      const panels = [...sh.panels, newPanel(photo)];
+      const panels = [...sh.panels, ...photos.map(newPanel)].slice(0, MAX_PANELS);
       return { ...sh, panels, layout: layoutsFor(panels.length)[0].id };
     });
+    tap();
   };
 
   // Replaced and removed photos stay on disk so undo can bring them back;
@@ -445,7 +466,8 @@ export default function Editor() {
     const i = atRef.current + 1;
     update((p) => {
       const sheets = [...p.sheets];
-      sheets.splice(i, 0, makeSheet(photos, p.mood, frameOf(p.sheets[i - 1]), false));
+      const used = new Set(p.sheets.flatMap((sh) => sh.items.map((it) => it.text)));
+      sheets.splice(i, 0, makeSheet(photos, p.mood, frameOf(p.sheets[i - 1]), false, used));
       return { ...p, sheets };
     });
     goTo(i);
@@ -530,12 +552,25 @@ export default function Editor() {
     return done.strip;
   };
 
-  const runExport = async (what: 'save' | 'share' | 'saveStrip' | 'shareStrip') => {
+  // the chapter as one file for other apps: PDF for anyone, CBZ for manga readers
+  const renderFile = async (kind: 'pdf' | 'cbz') => {
+    const { uris } = await renderAll();
+    setBusy(kind === 'pdf' ? 'Making the PDF…' : 'Making the CBZ…');
+    try {
+      return kind === 'pdf' ? await renderPdf(page, uris) : await renderCbz(page, uris);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runExport = async (what: 'save' | 'share' | 'saveStrip' | 'shareStrip' | 'pdf' | 'cbz') => {
     if (!ready || busy) return;
     try {
       if (what === 'save') await saveToPhotos((await renderAll()).uris);
       else if (what === 'share') await sharePng((await renderAll()).uris[at]);
       else if (what === 'saveStrip') await saveToPhotos([await renderStrip()]);
+      else if (what === 'pdf') await shareFile(await renderFile('pdf'), 'application/pdf', 'Share PDF');
+      else if (what === 'cbz') await shareFile(await renderFile('cbz'), 'application/vnd.comicbook+zip', 'Share CBZ');
       else await sharePng(await renderStrip(), 'Share chapter');
       if (what.startsWith('save')) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (e) {
@@ -597,6 +632,9 @@ export default function Editor() {
             <Canvas style={{ width: pageW, height: pageH }}>
               <Group transform={[{ scale }]}>
                 <PageDrawing page={page} sheet={at} images={images} fonts={fonts} />
+                {sel?.type === 'panel' && shapes[sel.index] && (
+                  <Path path={shapePath(shapes[sel.index])} color={SELECT} style="stroke" strokeWidth={2 / scale} />
+                )}
               </Group>
             </Canvas>
 
@@ -614,10 +652,10 @@ export default function Editor() {
               <PanelHit
                 key={`${at}-${sheet.layout}-${i}`}
                 rect={r}
+                hit={hits[i]}
                 scale={scale}
                 panel={sheet.panels[i]}
                 prep={prepared[sheet.panels[i]?.photo]}
-                selected={sel?.type === 'panel' && sel.index === i}
                 loading={!images[i]}
                 onSelect={() => setSel({ type: 'panel', index: i })}
                 onBegin={beginGesture}
@@ -662,15 +700,16 @@ export default function Editor() {
               <AddMarks onAdd={(m) => addItem(m, true)} />
             </Field>
             <Row>
+              <Button label="Write page" onPress={writePage} style={s.flex} />
               <Button label="Shuffle words" onPress={() => shuffleAll()} style={s.flex} />
-              <Button label="Layout" onPress={cycleLayout} style={s.flex} disabled={layoutsFor(sheet.panels.length).length < 2} />
-              {sheet.panels.length < MAX_PANELS && <Button label="Add photo" onPress={addPanel} style={s.flex} />}
-            </Row>
-            <Row>
-              <Button label="Page style" onPress={() => setSel({ type: 'sheet' })} style={s.flex} />
-              <Button label="New page" onPress={addSheet} style={s.flex} disabled={page.sheets.length >= MAX_SHEETS} />
               <Button label="Clear text" onPress={clearItems} style={s.flex} disabled={sheet.items.length === 0} />
             </Row>
+            <Row>
+              <Button label="Layout" onPress={cycleLayout} style={s.flex} disabled={layoutsFor(sheet.panels.length).length < 2} />
+              <Button label="Add photos" onPress={addPanels} style={s.flex} disabled={sheet.panels.length >= MAX_PANELS} />
+              <Button label="New page" onPress={addSheet} style={s.flex} disabled={page.sheets.length >= MAX_SHEETS} />
+            </Row>
+            <Button label="Page style" onPress={() => setSel({ type: 'sheet' })} />
             <Text style={s.hint}>Tap a panel or text to edit. Drag to move, pinch a panel to zoom.</Text>
           </>
         )}
@@ -710,6 +749,12 @@ export default function Editor() {
               </Field>
             )}
             {many && <Text style={s.hint}>The strip puts every page under the last, for reading by scrolling.</Text>}
+            <Field label="As a file">
+              <Row>
+                <Button label="PDF" onPress={() => runExport('pdf')} disabled={!!busy} style={s.flex} />
+                <Button label="CBZ (manga readers)" onPress={() => runExport('cbz')} disabled={!!busy} style={s.flex} />
+              </Row>
+            </Field>
             <Done onPress={() => setSel(null)} />
           </>
         )}

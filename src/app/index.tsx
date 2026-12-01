@@ -15,6 +15,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { File } from 'expo-file-system';
+
+import { backupLibrary, restoreBackup } from '@/page/backup';
+import { shareFile } from '@/page/export';
 import { MAX_PANELS, MAX_SHEETS } from '@/page/layouts';
 import { createPage, deletePage, duplicatePage, exportFile, listPages, renamePage } from '@/page/store';
 import { pickPhotos } from '@/page/photos';
@@ -49,6 +53,9 @@ export default function Library() {
   const [sort, setSort] = useState<Sort>(() => getSettings().librarySort);
   // the chapter whose menu is open, and its new title while renaming
   const [menu, setMenu] = useState<{ page: Page; title: string | null } | null>(null);
+  // the backup sheet, opened from the header
+  const [backup, setBackup] = useState(false);
+  const [working, setWorking] = useState<string | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -56,12 +63,13 @@ export default function Library() {
     }, []),
   );
 
-  // the menu is an overlay, not a Modal, so Android back has to close it
-  const open = !!menu;
+  // the menus are overlays, not Modals, so Android back has to close them
+  const open = !!menu || backup;
   useEffect(() => {
     if (!open) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       setMenu(null);
+      setBackup(false);
       return true;
     });
     return () => sub.remove();
@@ -120,13 +128,47 @@ export default function Library() {
     ]);
   };
 
+  const makeBackup = async () => {
+    setWorking('Packing your chapters…');
+    try {
+      const { uri } = await backupLibrary();
+      setBackup(false);
+      await shareFile(uri, 'application/zip', 'Save the backup');
+    } catch (e) {
+      Alert.alert('Could not make the backup', String((e as Error).message ?? e));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const restore = async () => {
+    try {
+      const picked = await File.pickFileAsync({ mimeTypes: '*/*' });
+      if (picked.canceled) return;
+      setWorking('Restoring…');
+      const { added, skipped } = await restoreBackup(picked.result);
+      setBackup(false);
+      setPages(await listPages());
+      const parts = [added === 1 ? '1 chapter added.' : `${added} chapters added.`];
+      if (skipped) parts.push(skipped === 1 ? '1 was already in your library.' : `${skipped} were already in your library.`);
+      Alert.alert('Backup restored', parts.join(' '));
+    } catch (e) {
+      Alert.alert('Could not restore', String((e as Error).message ?? e));
+    } finally {
+      setWorking(null);
+    }
+  };
+
   const gap = space(4);
   const colW = (width - space(5) * 2 - gap) / 2;
 
   return (
     <View style={[s.screen, { paddingTop: insets.top + space(4) }]}>
       <View style={s.header}>
-        <Text style={s.wordmark}>KOMA</Text>
+        <View style={s.headerRow}>
+          <Text style={s.wordmark}>KOMA</Text>
+          <Button label="Backup" variant="plain" onPress={() => setBackup(true)} />
+        </View>
         <Text style={s.tagline}>Your days, drawn as manga.</Text>
       </View>
 
@@ -165,6 +207,28 @@ export default function Library() {
       <View style={[s.footer, { paddingBottom: insets.bottom + space(4) }]}>
         <Button label={creating ? 'Drawing…' : 'New page'} variant="solid" onPress={newPage} disabled={creating} style={s.cta} />
       </View>
+
+      {backup && (
+        <View style={[StyleSheet.absoluteFill, s.modalWrap]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => !working && setBackup(false)} />
+          <View style={[s.modal, { paddingBottom: insets.bottom + space(4) }]}>
+            <Text style={s.modalTitle}>Backup</Text>
+            <Text style={s.modalBody}>
+              Pack every chapter, with its photos, into one .koma file you can keep in Drive or move to another
+              phone. Restoring adds the chapters you do not have yet and leaves the rest alone.
+            </Text>
+            {working ? (
+              <Text style={s.modalBody}>{working}</Text>
+            ) : (
+              <>
+                <Button label="Back up library" variant="solid" onPress={makeBackup} disabled={!pages?.length} />
+                <Button label="Restore from a backup" onPress={restore} />
+                <Button label="Cancel" variant="plain" onPress={() => setBackup(false)} />
+              </>
+            )}
+          </View>
+        </View>
+      )}
 
       {menu && (
         <KeyboardAvoidingView style={[StyleSheet.absoluteFill, s.modalWrap]} behavior="padding">
@@ -238,6 +302,7 @@ const useStyles = themed((color) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.paper },
   flex: { flex: 1 },
   header: { paddingHorizontal: space(5), paddingBottom: space(6) },
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   wordmark: { fontFamily: font.display, fontSize: 44, color: color.ink, letterSpacing: 1 },
   tagline: { fontFamily: font.regular, fontSize: 14, color: color.muted, marginTop: -2 },
   sort: { alignSelf: 'flex-start', width: 200 },
@@ -274,6 +339,7 @@ const useStyles = themed((color) => StyleSheet.create({
   modalWrap: { justifyContent: 'flex-end', backgroundColor: color.scrim },
   modal: { backgroundColor: color.paper, padding: space(4), gap: space(3) },
   modalTitle: { fontFamily: font.semibold, fontSize: 15, color: color.ink, marginBottom: space(1) },
+  modalBody: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   input: {
     fontFamily: font.regular,
     fontSize: 18,

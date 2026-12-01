@@ -3,6 +3,7 @@
 //   - shouts in capitals, whispers in lower case
 //   - lines short enough to letter: long ones wrap into tall, crowded balloons
 import { POOLS } from '@/words/bank';
+import { SCENES } from '@/words/scenes';
 
 const MAX_LEN: Record<string, number> = { sfx: 16, shout: 26, whisper: 40, bubble: 48, thought: 44, caption: 48 };
 
@@ -32,6 +33,20 @@ for (const [mood, titles] of Object.entries(titleStandalone)) {
   if (new Set(titles).size !== titles.length) problems.push(`titles.${mood}: a title twice`);
 }
 
+// scenes: same lettering rules, and no scene twice
+let beats = 0;
+for (const [mood, scenes] of Object.entries(SCENES)) {
+  const seen = new Set<string>();
+  scenes.forEach((scene, i) => {
+    const key = scene.map((b) => b.text).join('|');
+    if (seen.has(key)) problems.push(`scenes.${mood}[${i}]: twice`);
+    seen.add(key);
+    if (scene.length < 2) problems.push(`scenes.${mood}[${i}]: fewer than two beats`);
+    for (const b of scene) check(`scenes.${mood}[${i}]`, b.kind, [b.text]);
+    beats += scene.length;
+  });
+}
+
 let total = Object.values(shared).flat().length;
 for (const pool of Object.values(moods)) total += Object.values(pool).flat().length;
 
@@ -40,4 +55,4 @@ if (problems.length) {
   console.error(`\n${problems.length} problem(s)`);
   process.exit(1);
 }
-console.log(`word bank ok: ${total} lines in ${Object.keys(moods).length} moods`);
+console.log(`word bank ok: ${total} lines in ${Object.keys(moods).length} moods, ${beats} lines in ${Object.values(SCENES).flat().length} scenes`);

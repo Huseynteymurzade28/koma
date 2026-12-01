@@ -26,21 +26,21 @@ function useLatest<T>(v: T) {
 
 export function PanelHit({
   rect,
+  hit,
   scale,
   panel,
   prep,
-  selected,
   loading,
   onSelect,
   onBegin,
   onFocus,
   onZoom,
 }: {
-  rect: Rect;
+  rect: Rect; // the panel's bounds, which the photo fills
+  hit: Rect; // where it takes touches; smaller than rect for slanted panels
   scale: number;
   panel: Panel | undefined;
   prep: Prepared | undefined;
-  selected: boolean;
   loading: boolean;
   onSelect: () => void;
   onBegin: () => void;
@@ -93,9 +93,8 @@ export function PanelHit({
   return (
     <View
       {...responder.panHandlers}
-      style={[s.abs, { left: rect.x * scale, top: rect.y * scale, width: rect.w * scale, height: rect.h * scale }]}
+      style={[s.abs, { left: hit.x * scale, top: hit.y * scale, width: hit.w * scale, height: hit.h * scale }]}
     >
-      {selected && <View style={[StyleSheet.absoluteFill, s.selBox]} pointerEvents="none" />}
       {loading && (
         <View style={[StyleSheet.absoluteFill, s.center]} pointerEvents="none">
           <Text style={s.drawing}>Drawing…</Text>

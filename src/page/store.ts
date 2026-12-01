@@ -1,9 +1,10 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { DEFAULT_INK } from '@/manga/tones';
-import { randomLine, randomTitle } from '@/words/bank';
-import { getLayout, MAX_PANELS, panelRects } from './layouts';
-import { DEFAULT_FRAME, type Frame, type Mood, type Page, type Panel, type Sheet, type TextItem } from './types';
+import { randomTitle } from '@/words/bank';
+import { scriptSheet } from '@/words/script';
+import { getLayout, MAX_PANELS, panelShapes } from './layouts';
+import { DEFAULT_FRAME, type Frame, type Mood, type Page, type Panel, type Sheet } from './types';
 
 // Each chapter lives in its own folder:
 //   pages/<id>/page.json   the editable model
@@ -13,7 +14,7 @@ import { DEFAULT_FRAME, type Frame, type Mood, type Page, type Panel, type Sheet
 //   pages/<id>/page-2.png  ... and of the sheets after it
 //   pages/<id>/strip.png   last export of the whole chapter as one tall strip
 
-const root = () => {
+export const root = () => {
   const d = new Directory(Paths.document, 'pages');
   if (!d.exists) d.create();
   return d;
@@ -34,8 +35,22 @@ function upgrade(raw: LegacyPage): Page {
   return { ...rest, sheets: [{ layout, panels, items, frame }] };
 }
 
+// Reads page.json text, from this device or from a backup, and checks it is
+// a chapter before anything trusts it.
+export function parsePage(text: string): Page {
+  const raw = JSON.parse(text);
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || typeof raw.title !== 'string') {
+    throw new Error('Not a chapter');
+  }
+  const page = upgrade(raw);
+  if (!Array.isArray(page.sheets) || page.sheets.some((sh) => !Array.isArray(sh?.panels) || !Array.isArray(sh?.items))) {
+    throw new Error('Not a chapter');
+  }
+  return page;
+}
+
 async function readPage(f: File): Promise<Page> {
-  return upgrade(JSON.parse(await f.text()));
+  return parsePage(await f.text());
 }
 
 export async function listPages(): Promise<Page[]> {
@@ -124,18 +139,12 @@ export function prunePhotos(page: Page) {
 
 export const newPanel = (photo: string): Panel => ({ photo, ink: { ...DEFAULT_INK }, focus: [0.5, 0.5], zoom: 1 });
 
-// A sheet with the photos in, a layout picked and a first line or two of text,
-// so it already looks like manga before the user touches it.
-export function makeSheet(photos: string[], mood: Mood, frame: Frame, withTitle: boolean): Sheet {
+// A sheet with the photos in, a layout picked and a short scripted scene
+// lettered over its panels, so it already reads like manga before the user
+// touches it. `used` collects the lines of the chapter so none repeats.
+export function makeSheet(photos: string[], mood: Mood, frame: Frame, withTitle: boolean, used = new Set<string>()): Sheet {
   const layout = getLayout('', photos.length);
-  const rects = panelRects(layout, frame, withTitle);
-  const items: TextItem[] = [];
-  const first = rects[0];
-  items.push({ id: uid(), kind: 'caption', text: randomLine('caption', mood), x: first.x + 170, y: first.y + 50 });
-  if (rects.length > 1) {
-    const last = rects[rects.length - 1];
-    items.push({ id: uid(), kind: 'bubble', text: randomLine('bubble', mood), x: last.x + last.w * 0.62, y: last.y + 110 });
-  }
+  const items = scriptSheet(panelShapes(layout, frame, withTitle), mood, used, uid);
   return { layout: layout.id, panels: photos.map(newPanel), items, frame };
 }
 
@@ -156,6 +165,7 @@ export async function createPage(uris: string[], chapter: number): Promise<Page>
   const id = uid();
   const mood: Mood = 'drama';
   const photos = [];
+  const used = new Set<string>();
   for (const uri of uris) photos.push(await copyPhoto(id, uri));
   const page: Page = {
     id,
@@ -164,7 +174,7 @@ export async function createPage(uris: string[], chapter: number): Promise<Page>
     chapter,
     title: randomTitle(mood),
     mood,
-    sheets: splitPhotos(photos).map((group, i) => makeSheet(group, mood, DEFAULT_FRAME, i === 0)),
+    sheets: splitPhotos(photos).map((group, i) => makeSheet(group, mood, DEFAULT_FRAME, i === 0, used)),
   };
   await savePage(page);
   return page;
